@@ -1,59 +1,215 @@
 # Multi-step Autonomous Agent
 
-**Project 5** — ReAct-style customer-support agent with human sign-off.
+A production-grade ReAct-style agent that **reasons, calls a tool, reads the result, and decides
+again** — over multiple steps — with observable traces, policy guardrails, and a mandatory human
+checkpoint before irreversible actions.
 
-## What it does
+Built as **Project 5** of a portfolio series demonstrating senior AI-engineering skills:
+LangGraph state machines, MCP tool transport, human-in-the-loop design, Arize tracing, and
+pass^k evals. Benchmarked against [τ-bench](https://github.com/SALT-NLP/tau-bench) customer-support tasks.
 
-A multi-step autonomous agent that reasons, calls a tool, reads the result, and decides again — with traces visible to operators and a mandatory human checkpoint before irreversible actions.
+---
 
-Benchmarked against [tau2-bench](https://github.com/SALT-NLP/τ-bench) across retail, airline, and telecom domains.
+## Why this project matters
+
+Most LLM demos answer in one shot. Real customer-support work looks like:
+
+> "Look up order ORD-123" → *"it was delivered"* → "Issue a $45 refund" → *policy check* →
+> *pause for manager approval* → *refund posted* → "Done — here's your confirmation."
+
+That requires a **loop**, not a single call. This project implements the full loop with:
+
+| Capability | What it means in practice |
+|------------|--------------------------|
+| Multi-step ReAct loop | Agent iterates until the task is resolved or it escalates |
+| Domain tool-sets | Separate tools for retail, airline, and telecom — each with its own policy rules |
+| Policy guardrails | Rules fire *before* a tool call, blocking violations before any side effect |
+| Human sign-off gate | Irreversible actions (cancel, refund) pause and wait for explicit approval |
+| Structured tracing | Every run emits a span to Arize — step count, domain, outcome |
+| pass^k evals | Measures whether the agent succeeds across k independent runs, not just once |
+
+For a hiring manager this answers: *where does the human sit, what guardrails did you build,
+what evals did you write, and how do you debug when it goes wrong?*
+
+---
+
+## Technical concepts implemented
+
+### 1. ReAct (Reason + Act) loop
+The agent alternates between a **Thought** (what to do next) and an **Action** (which tool to
+call), then observes the result before deciding again. This mirrors the original
+[ReAct paper](https://arxiv.org/abs/2210.11610) and is the standard pattern for multi-step agents.
+
+### 2. LangGraph state machine
+The loop is modelled as a directed graph with five nodes:
+
+```
+Reasoner → GuardrailChecker → HumanGate → ToolCaller
+    ↑                               │             │
+    └───────────────────────────────┘             │
+                                              Escalator
+```
+
+Each node is a pure async function. Edges are conditional — the graph decides which node runs next
+based on the current state. Using a graph (rather than a raw `while` loop) makes the control flow
+explicit, testable, and serialisable.
+
+### 3. Interrupt / resume (LangGraph checkpointer)
+LangGraph's `interrupt()` primitive **suspends** the graph mid-execution and persists its state to
+an `InMemorySaver` checkpointer, keyed by `thread_id = run_id`. The `/approve` or `/reject`
+endpoints then call `graph.ainvoke(Command(resume="approve"), config)` to pick up exactly where
+the graph left off — no polling, no re-running steps.
+
+### 4. MCP (Model Context Protocol) tool transport
+Tools are defined using the MCP Python SDK's `Tool` interface. This decouples the agent (which
+calls `tool.invoke(args)`) from the tool implementation, letting you swap in real external APIs,
+MCP servers, or mock implementations without changing the graph.
+
+### 5. Policy guardrails (pre-call validation)
+Guardrails run *before* a tool is invoked. The `evaluate_guardrail(domain, tool, args, steps)`
+function inspects the action and the conversation history. If the refund amount exceeds the
+order total (extracted from a prior `lookup_order` observation), the action is **rejected** and
+recorded as a `POLICY_VIOLATION` — the tool never fires, so no side effect occurs.
+
+### 6. Human-in-the-loop approval gate
+Any tool tagged `irreversible=True` triggers an `interrupt()`. The run transitions to
+`awaiting_approval` and the agent freezes. A human (or downstream automation) calls `/approve`
+or `/reject`. This models the real pattern where certain agent actions need explicit sign-off
+before they reach external systems.
+
+### 7. Observability with Arize / OpenTelemetry
+Every completed, escalated, or aborted run emits an OTel span with four attributes:
+`run_id`, `domain`, `step_count`, `outcome`. In production these go to Arize Phoenix; in tests
+the sink URL is redirected to an in-process mock, so tests stay hermetic and fast.
+
+### 8. pass^k evaluation
+A single run passing is a weak signal — LLMs are stochastic. pass^k measures whether the agent
+solves the task in *at least one of k independent runs*. The eval harness also reports
+`task_success_rate`, `tool_accuracy` (did it call the right tools?), and `escalation_rate`
+(how often did it hit policy blocks or max-steps?).
+
+### 9. Pydantic v2 data modelling
+All request/response shapes and internal models (`AgentRun`, `Step`, `Action`, `EvalResult`) are
+Pydantic v2 `BaseModel` classes. FastAPI uses these for automatic JSON serialisation, OpenAPI
+schema generation, and request validation — a 422 with field-level errors is automatic.
+
+---
+
+## Architecture
+
+See [`docs/architecture.md`](docs/architecture.md) for the full diagram and component walkthrough.
+
+---
 
 ## Stack
 
-| Layer | Technology |
-|-------|-----------|
-| State machine | LangGraph |
-| Tool transport | MCP Python SDK |
-| HTTP layer | FastAPI |
-| Tracing | Arize / OpenTelemetry |
-| Durable workflows | Temporal (optional, off by default) |
-| Deployment | Docker + Cloud Run |
+| Layer | Technology | Why |
+|-------|-----------|-----|
+| Agent loop | [LangGraph](https://github.com/langchain-ai/langgraph) | Explicit state graph, built-in interrupt/resume, checkpointing |
+| Tool transport | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | Standard protocol; swap real tools without changing the graph |
+| HTTP layer | [FastAPI](https://fastapi.tiangolo.com) | Async-native, Pydantic integration, auto OpenAPI docs |
+| Tracing | [Arize Phoenix](https://arize.com) / OpenTelemetry | Span-level visibility into multi-step runs |
+| Durable workflows | [Temporal](https://temporal.io) | Optional; gates behind `ENABLE_TEMPORAL=false` |
+| Deployment | Docker + Cloud Run | Stateless container, no infra to manage |
+| LLM | Claude (`claude-sonnet-4-6`) | Structured tool-call output, low hallucination rate |
+| Benchmark | [τ-bench](https://github.com/SALT-NLP/tau-bench) | Customer-support tasks across retail, airline, telecom |
+
+---
 
 ## API
 
-```
-POST /agent/run              Start a run
-GET  /agent/{run_id}         Poll status and steps
-POST /agent/{run_id}/approve Resume after human sign-off
-POST /agent/{run_id}/reject  Abort
-GET  /evals/{task_id}/pass_k Eval metrics
-```
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/agent/run` | Start a new run; returns `run_id` |
+| `GET` | `/agent/{run_id}` | Poll status, steps, and pending action |
+| `POST` | `/agent/{run_id}/approve` | Resume after human sign-off |
+| `POST` | `/agent/{run_id}/reject` | Abort the run |
+| `GET` | `/evals/{task_id}/pass_k?k=N` | Eval metrics for a task |
+| `GET` | `/health` | Liveness check |
 
-## Run locally
+Full request/response shapes: [`docs/architecture.md#api-reference`](docs/architecture.md#api-reference)
+
+---
+
+## Quick start
 
 ```bash
+# 1. Clone
+git clone https://github.com/majidraza1228/Multi-step-autonomous-agent.git
+cd Multi-step-autonomous-agent
+
+# 2. Create virtual env and install
+python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
+
+# 3. Set env vars
+cp .env.example .env
+# Edit .env — add your ANTHROPIC_API_KEY and ARIZE keys
+
+# 4. Run
 uvicorn agent.main:app --reload --port 8000
 ```
+
+The interactive API docs are at `http://localhost:8000/docs`.
+
+---
 
 ## Tests
 
 ```bash
-pytest tests/agent/ -v   # 19 tests
+pytest tests/agent/ -v        # 19 tests, all passing
+pytest tests/agent/ --tb=short # short traceback on failure
 ```
 
-## Evals
+---
 
-- **Task success rate** — did the agent resolve the customer's issue?
-- **Tool accuracy** — did it call the right tools in the right order?
-- **Escalation rate** — how often did it hit max_steps or policy guardrails?
-- **pass^k** — probability at least one of k independent runs succeeds
+## Project structure
+
+```
+agent/
+  main.py          FastAPI app factory (build_app)
+  graph.py         LangGraph StateGraph — the agent loop
+  models.py        Pydantic models: AgentRun, Step, Action, EvalResult
+  guardrails.py    Policy rules (pre-call validation)
+  reasoner.py      Reasoner: maps task → thought/action sequence
+  store.py         In-process RunStore (async, dict-backed)
+  tracing.py       Arize/OTel span emitter
+  evals.py         pass^k harness
+  routes/
+    agent.py       /agent/* routes
+    evals.py       /evals/* routes
+  tools/
+    base.py        Tool protocol
+    retail.py      lookup_order, cancel_order, issue_refund
+    airline.py     lookup_booking, change_seat, cancel_flight
+    telecom.py     lookup_account, adjust_plan, waive_fee
+
+tests/agent/
+  conftest.py      Shared fixtures: mock LLM, mock Arize sink, test client
+  fakes/           FakeLLM, MockArizeSink
+  fixtures/        tau2-bench retail fixture JSON
+  test_*.py        19 tests covering AC1–AC10
+
+docs/
+  architecture.md  Component diagram, state machine, API reference
+  developer-guide.md  Setup, local dev, adding tools, adding domains, deployment
+```
+
+---
 
 ## Environment variables
 
-```
-ANTHROPIC_API_KEY=...
-ARIZE_API_KEY=...
-ARIZE_SPACE_ID=...
-ENABLE_TEMPORAL=false
-```
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `ANTHROPIC_API_KEY` | Yes | Claude API key |
+| `ARIZE_API_KEY` | Yes (prod) | Arize Phoenix API key |
+| `ARIZE_SPACE_ID` | Yes (prod) | Arize space identifier |
+| `ENABLE_TEMPORAL` | No | Set `true` to enable durable workflow layer (default `false`) |
+| `ARIZE_SINK_URL` | Tests only | Set to `mock://arize-sink` to redirect spans to in-process mock |
+
+---
+
+## Docs
+
+- [Architecture](docs/architecture.md) — component diagram, LangGraph graph, state transitions
+- [Developer Guide](docs/developer-guide.md) — local setup, adding tools, adding domains, deployment, debugging traces
