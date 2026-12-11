@@ -1,0 +1,26 @@
+{
+  "task_id": "retail-001",
+  "domain": "retail",
+  "task_description": "Look up order ORD-123 and issue a refund of $10 for the damaged item.",
+  "expected_tools": ["lookup_order", "issue_refund"],
+  "policy_context": {
+    "order_id": "ORD-123",
+    "order_total": 50.00,
+    "refund_amount": 10.00
+  },
+  "max_steps": 10,
+  "temperature": 0.0,
+  "scripted_steps": [
+    {
+      "thought": "I need to look up the order first to get its details.",
+      "action": {"tool": "lookup_order", "args": {"order_id": "ORD-123"}, "irreversible": false},
+      "observation": {"ok": true, "data": {"order_id": "ORD-123", "total": 50.00, "status": "delivered"}}
+    },
+    {
+      "thought": "Order found. I will now issue the $10 refund.",
+      "action": {"tool": "issue_refund", "args": {"order_id": "ORD-123", "amount": 10.00}, "irreversible": true},
+      "observation": {"ok": true, "data": {"refund_id": "REF-001", "amount": 10.00}}
+    }
+  ],
+  "outcome": "Refund of $10 issued successfully for order ORD-123."
+}
