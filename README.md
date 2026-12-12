@@ -108,7 +108,7 @@ See [`docs/architecture.md`](docs/architecture.md) for the full diagram and comp
 | Agent loop | [LangGraph](https://github.com/langchain-ai/langgraph) | Explicit state graph, built-in interrupt/resume, checkpointing |
 | Tool transport | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | Standard protocol; swap real tools without changing the graph |
 | HTTP layer | [FastAPI](https://fastapi.tiangolo.com) | Async-native, Pydantic integration, auto OpenAPI docs |
-| Tracing | [Arize Phoenix](https://arize.com) / OpenTelemetry | Span-level visibility into multi-step runs |
+| Tracing | [Arize AX](https://arize.com) / OpenTelemetry | Terminal-run summaries for agent workflows |
 | Durable workflows | [Temporal](https://temporal.io) | Optional; gates behind `ENABLE_TEMPORAL=false` |
 | Deployment | Docker + Cloud Run | Stateless container, no infra to manage |
 | LLM | Claude (`claude-sonnet-4-6`) | Structured tool-call output, low hallucination rate |
@@ -154,10 +154,57 @@ The interactive API docs are at `http://localhost:8000/docs`.
 
 ---
 
+## Viewing agent traces in Arize AX
+
+Arize helps you find runs by their domain and outcome, compare how many steps they took, and
+correlate a trace with the full run details in the API. This is useful for identifying escalations
+or reviewing workflows that required human approval.
+
+1. In Arize AX, obtain an API key and Space ID from **Settings > API keys**.
+2. Set the following in your local `.env`, using your own values. Never commit or share the key:
+
+   ```dotenv
+   ARIZE_ENABLED=true
+   ARIZE_API_KEY=your-arize-api-key
+   ARIZE_SPACE_ID=your-space-id
+   ARIZE_PROJECT_NAME=multi-step-autonomous-agent
+   ```
+
+3. Restart the server to load the settings. Restarting clears the in-memory runs and checkpoints.
+4. Open `http://localhost:8000/docs`, select `POST /agent/run`, and run a sample task:
+
+   ```json
+   {"domain": "retail", "task": "Look up order ORD-123"}
+   ```
+
+5. In Arize, open **Observability > Traces**, select the `multi-step-autonomous-agent` project,
+   and click its **Traces** tab. Select a trace to inspect its span and attributes. Use the
+   time-range selector if you don't see a recent run.
+
+![Arize AX project dashboard showing two traces and two spans](docs/arize-dashboard.png)
+
+The screenshot shows the project's **Evals & Metrics** tab; click **Traces** to view individual runs.
+Each completed, escalated, or rejected run produces one `agent.run` summary span containing
+`run_id`, `domain`, `step_count`, and `outcome`. Use `GET /agent/{run_id}` in the API docs to
+inspect the individual steps. An approval-gated run is exported only after approval or rejection.
+Spans are batched, so they may take a short time to appear.
+
+This project currently runs a single scripted agent, not a multi-agent system. In a multi-agent
+workflow, connected parent and child spans could show agent handoffs, tool calls, and their
+individual timings. This implementation does **not** yet export those spans, task text, LLM
+tokens, or costs. Its summary span is created at completion, so its latency is not the run duration.
+
+If traces are missing, check the selected space, project, time range, and server logs. An HTTP 403
+export error can indicate an invalid key, Space ID, permissions, or regional endpoint. See the
+[developer guide](docs/developer-guide.md#connecting-a-real-arize-account) for configuration
+and regional endpoint details.
+
+---
+
 ## Tests
 
 ```bash
-pytest tests/agent/ -v        # 19 tests, all passing
+pytest tests/agent/ -v        # agent test suite
 pytest tests/agent/ --tb=short # short traceback on failure
 ```
 
@@ -188,7 +235,7 @@ tests/agent/
   conftest.py      Shared fixtures: mock LLM, mock Arize sink, test client
   fakes/           FakeLLM, MockArizeSink
   fixtures/        tau2-bench retail fixture JSON
-  test_*.py        19 tests covering AC1–AC10
+  test_*.py        tests covering AC1–AC10
 
 docs/
   architecture.md  Component diagram, state machine, API reference
