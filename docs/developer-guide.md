@@ -27,10 +27,7 @@ pip install -e ".[dev]"
 
 # 4. Create your .env file
 cp .env.example .env
-# Then open .env and fill in:
-#   ANTHROPIC_API_KEY=sk-ant-...
-#   ARIZE_API_KEY=...
-#   ARIZE_SPACE_ID=...
+# Arize AX tracing is optional; see "Connecting a real Arize account" below.
 ```
 
 ---
@@ -258,28 +255,31 @@ async def reasoner_node(state: GraphState) -> dict[str, Any]:
 
 ## Connecting a real Arize account
 
-In `.env`:
-```
-ARIZE_API_KEY=your-api-key
+1. In Arize AX, obtain your API key and space ID from **Settings > API keys**.
+2. Set these values in your local `.env` (do not commit it or share the key):
+
+```dotenv
+ARIZE_ENABLED=true
+ARIZE_API_KEY=your-arize-api-key
 ARIZE_SPACE_ID=your-space-id
-# Remove or unset ARIZE_SINK_URL to use the real endpoint
+ARIZE_PROJECT_NAME=multi-step-autonomous-agent
 ```
 
-In `agent/tracing.py`, add the real OTel export:
+3. Ensure `ARIZE_SINK_URL` is unset, then restart the server. Environment variables take
+   precedence over `.env`. Tracing is disabled unless `ARIZE_ENABLED=true`; enabling it without
+   both credentials fails startup.
+4. Start and complete a run through `/docs`, then open **Tracing Projects** in Arize AX and select
+   `multi-step-autonomous-agent` (or your configured project name). For an approval-gated run,
+   approve or reject it first.
 
-```python
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+The app exports one summary span per terminal run with its run ID, domain, step count, and status;
+it does not export the task text or individual steps. The span is created at completion, so its
+duration does not measure the full run. Spans are batched and flushed on normal server shutdown.
+Exporter errors are logged by OpenTelemetry. The default OTLP/HTTP endpoint is
+`https://otlp.arize.com/v1/traces`; for another Arize region set `ARIZE_COLLECTOR_ENDPOINT` to
+that region's full HTTP traces URL. Only configure trusted endpoints: credentials are sent to it.
 
-provider = TracerProvider()
-exporter = OTLPSpanExporter(
-    endpoint="https://otlp.arize.com/v1/traces",
-    headers={"api_key": os.environ["ARIZE_API_KEY"], "space_id": os.environ["ARIZE_SPACE_ID"]},
-)
-provider.add_span_processor(SimpleSpanProcessor(exporter))
-tracer = provider.get_tracer("agent-service")
-```
+See [Arize's tracing documentation](https://arize.com/docs/ax/instrument/what-are-traces).
 
 ---
 
@@ -328,16 +328,6 @@ gcloud run deploy agent-service \
 
 ## Debugging traces
 
-### In development (Arize Phoenix local)
-
-```bash
-pip install arize-phoenix
-python -m phoenix.server.main
-# UI at http://localhost:6006
-```
-
-Point `ARIZE_SINK_URL` to the local Phoenix endpoint to see spans in the UI while developing.
-
 ### Reading spans in tests
 
 ```python
@@ -360,7 +350,7 @@ span["attributes"]["outcome"]
 | Run goes straight to `escalated` | `max_steps` too low for the task | Increase `max_steps` in the request |
 | Policy violation on every refund | `lookup_order` not called first | Reasoner must call `lookup_order` before `issue_refund` |
 | `/approve` returns 409 | Run is not in `awaiting_approval` | Check `GET /agent/{id}` before approving |
-| Arize spans not appearing | `ARIZE_SINK_URL` still set to mock | Unset `ARIZE_SINK_URL` in production `.env` |
+| Arize spans not appearing | Tracing disabled, mock sink active, or wrong credentials/endpoint | Check `ARIZE_ENABLED`, unset `ARIZE_SINK_URL`, check the space, project, and server logs |
 
 ---
 

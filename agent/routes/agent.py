@@ -186,4 +186,12 @@ async def reject_run(run_id: str, request: Request, body: RejectRequest = Reject
         run.status = "aborted"
     run.reason = run.reason or body.reason or "human_rejected"
 
+    emit_run_span(
+        run_id=run_id,
+        domain=run.domain,
+        step_count=len(run.steps),
+        outcome=run.status,
+        app=request.app,
+    )
+
     return {"run_id": run_id, "status": run.status}

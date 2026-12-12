@@ -25,7 +25,7 @@ That requires a **loop**, not a single call. This project implements the full lo
 | Domain tool-sets | Separate tools for retail, airline, and telecom — each with its own policy rules |
 | Policy guardrails | Rules fire *before* a tool call, blocking violations before any side effect |
 | Human sign-off gate | Irreversible actions (cancel, refund) pause and wait for explicit approval |
-| Structured tracing | Every run emits a span to Arize — step count, domain, outcome |
+| Structured tracing | Optionally export a terminal-run summary to Arize AX |
 | pass^k evals | Measures whether the agent succeeds across k independent runs, not just once |
 
 For a hiring manager this answers: *where does the human sit, what guardrails did you build,
@@ -78,9 +78,9 @@ or `/reject`. This models the real pattern where certain agent actions need expl
 before they reach external systems.
 
 ### 7. Observability with Arize / OpenTelemetry
-Every completed, escalated, or aborted run emits an OTel span with four attributes:
-`run_id`, `domain`, `step_count`, `outcome`. In production these go to Arize Phoenix; in tests
-the sink URL is redirected to an in-process mock, so tests stay hermetic and fast.
+When enabled, every completed, escalated, or aborted run exports an OTel summary span to Arize AX
+with `run_id`, `domain`, `step_count`, and `outcome`. It does not include task text or individual
+step spans. Tests use an in-process mock.
 
 ### 8. pass^k evaluation
 A single run passing is a weak signal — LLMs are stochastic. pass^k measures whether the agent
@@ -144,7 +144,7 @@ pip install -e ".[dev]"
 
 # 3. Set env vars
 cp .env.example .env
-# Edit .env — add your ANTHROPIC_API_KEY and ARIZE keys
+# To enable Arize AX, edit .env as described in the developer guide.
 
 # 4. Run
 uvicorn agent.main:app --reload --port 8000
@@ -201,9 +201,12 @@ docs/
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `ANTHROPIC_API_KEY` | Yes | Claude API key |
-| `ARIZE_API_KEY` | Yes (prod) | Arize Phoenix API key |
-| `ARIZE_SPACE_ID` | Yes (prod) | Arize space identifier |
+| `ANTHROPIC_API_KEY` | No | Reserved for a future Claude integration; the current reasoner is scripted |
+| `ARIZE_ENABLED` | No | Set `true` to export traces to Arize AX (default `false`) |
+| `ARIZE_API_KEY` | When enabled | Arize AX API key |
+| `ARIZE_SPACE_ID` | When enabled | Arize AX space identifier |
+| `ARIZE_PROJECT_NAME` | No | Arize project name (default `multi-step-autonomous-agent`) |
+| `ARIZE_COLLECTOR_ENDPOINT` | No | Full OTLP/HTTP traces URL (default `https://otlp.arize.com/v1/traces`) |
 | `ENABLE_TEMPORAL` | No | Set `true` to enable durable workflow layer (default `false`) |
 | `ARIZE_SINK_URL` | Tests only | Set to `mock://arize-sink` to redirect spans to in-process mock |
 

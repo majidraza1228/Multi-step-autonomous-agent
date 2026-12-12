@@ -50,6 +50,7 @@ async def async_client(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[AsyncC
     monkeypatch.setenv("ARIZE_API_KEY", "test-arize-key")
     monkeypatch.setenv("ARIZE_SPACE_ID", "test-space")
     monkeypatch.setenv("ENABLE_TEMPORAL", "false")
+    monkeypatch.setenv("ARIZE_ENABLED", "false")
 
     # Import deferred so collection succeeds even when agent/ is a stub
     from agent.main import build_app  # noqa: PLC0415
